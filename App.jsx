@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Plus, X, Wine, Beer, MapPin, Trash2, Filter, Download, Copy, Check, Info, Calendar, Globe2, Bookmark, Pencil, PoundSterling, Percent } from "lucide-react";
+import { Plus, X, Wine, Beer, MapPin, Trash2, Filter, Download, Copy, Check, Info, Calendar, Globe2, Bookmark, Pencil, PoundSterling, Percent, Camera } from "lucide-react";
 
 const FONTS = `
 @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Work+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap');
@@ -171,6 +171,28 @@ function RatingPicker({ value, onChange, type }) {
   );
 }
 
+function compressImage(file, maxWidth = 480, quality = 0.6) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Could not load image"));
+      img.onload = () => {
+        const scale = Math.min(1, maxWidth / img.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = img.width * scale;
+        canvas.height = img.height * scale;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function EntryForm({ initial, onSave, onCancel }) {
   const [type, setType] = useState(initial?.type || "beer");
   const [name, setName] = useState(initial?.name || "");
@@ -180,8 +202,24 @@ function EntryForm({ initial, onSave, onCancel }) {
   const [abv, setAbv] = useState(initial?.abv || "");
   const [price, setPrice] = useState(initial?.price || "");
   const [wishlist, setWishlist] = useState(initial?.wishlist || false);
+  const [photo, setPhoto] = useState(initial?.photo || "");
+  const [photoBusy, setPhotoBusy] = useState(false);
   const nameRef = useRef(null);
   useEffect(() => { nameRef.current?.focus(); }, []);
+
+  const handlePhoto = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const dataUrl = await compressImage(file);
+      setPhoto(dataUrl);
+    } catch (err) {
+      // ignore — user can just skip the photo
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
 
   const submit = (e) => {
     e.preventDefault();
@@ -192,7 +230,7 @@ function EntryForm({ initial, onSave, onCancel }) {
       type, name: name.trim(), origin: origin.trim(),
       rating: wishlist ? 0 : rating,
       notes: notes.trim(), abv: abv.trim(), price: price.trim(),
-      wishlist,
+      wishlist, photo,
       date: initial?.date || new Date().toISOString().slice(0, 10),
     });
   };
@@ -213,6 +251,21 @@ function EntryForm({ initial, onSave, onCancel }) {
           <input type="checkbox" checked={wishlist} onChange={(e) => setWishlist(e.target.checked)} />
           <span>Haven't tried yet — add to wishlist</span>
         </label>
+
+        <div className="photoField">
+          {photo ? (
+            <div className="photoPreviewWrap">
+              <img src={photo} alt="" className="photoPreview" />
+              <button type="button" className="photoRemove" onClick={() => setPhoto("")}><X size={14} /></button>
+            </div>
+          ) : (
+            <label className="photoUpload">
+              <Camera size={18} />
+              <span>{photoBusy ? "Processing photo..." : "Add a photo (label, bottle, receipt)"}</span>
+              <input type="file" accept="image/*" capture="environment" onChange={handlePhoto} hidden />
+            </label>
+          )}
+        </div>
 
         <label className="field">
           <span>Name</span>
@@ -256,8 +309,45 @@ function EntryForm({ initial, onSave, onCancel }) {
   );
 }
 
+function useWikiInfo(name, hasLocal) {
+  const [state, setState] = useState({ status: hasLocal ? "skip" : "idle", data: null });
+
+  useEffect(() => {
+    if (hasLocal) { setState({ status: "skip", data: null }); return; }
+    let cancelled = false;
+    setState({ status: "loading", data: null });
+
+    const tryFetch = async (query) => {
+      const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(query)}`);
+      if (!res.ok) throw new Error("not found");
+      const json = await res.json();
+      if (json.type === "disambiguation") throw new Error("ambiguous");
+      return json;
+    };
+
+    (async () => {
+      try {
+        let data;
+        try {
+          data = await tryFetch(name);
+        } catch (e) {
+          data = await tryFetch(`${name} beer`);
+        }
+        if (!cancelled) setState({ status: "done", data });
+      } catch (e) {
+        if (!cancelled) setState({ status: "error", data: null });
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [name, hasLocal]);
+
+  return state;
+}
+
 function DetailModal({ entry, onClose, onEdit, onMarkTried }) {
   const info = lookupInfo(entry.name);
+  const wiki = useWikiInfo(entry.name, !!info);
   return (
     <div className="modalBack" onClick={onClose}>
       <div className="modalCard" onClick={(e) => e.stopPropagation()}>
@@ -275,6 +365,8 @@ function DetailModal({ entry, onClose, onEdit, onMarkTried }) {
           </div>
           {entry.wishlist ? <WishStamp size={54} /> : <Stamp rating={entry.rating} size={54} />}
         </div>
+
+        {entry.photo && <img src={entry.photo} alt="" className="detailPhoto" />}
 
         <div className="metaRow">
           {entry.abv && <span className="metaTag">{entry.abv} ABV</span>}
@@ -303,8 +395,24 @@ function DetailModal({ entry, onClose, onEdit, onMarkTried }) {
               <div className="infoRow"><span>Established</span><span>{info.established}</span></div>
               <p className="infoNote">{info.info}</p>
             </>
+          ) : wiki.status === "loading" ? (
+            <p className="infoNote">Looking it up...</p>
+          ) : wiki.status === "done" && wiki.data ? (
+            <>
+              <p className="infoNote" style={{ marginTop: 0 }}>{wiki.data.extract}</p>
+              {wiki.data.content_urls?.desktop?.page && (
+                <a className="wikiLink" href={wiki.data.content_urls.desktop.page} target="_blank" rel="noopener noreferrer">
+                  Read more on Wikipedia →
+                </a>
+              )}
+              <p className="infoNote" style={{ marginTop: 8, opacity: 0.7 }}>
+                Pulled automatically from Wikipedia — may not be specific to the exact product (e.g. brand vs. brewery).
+              </p>
+            </>
           ) : (
-            <p className="infoNote">No reference info on file for this one yet. Ask Claude in chat about it and I can add the details here.</p>
+            <p className="infoNote">
+              Couldn't find anything for this one automatically. Ask Claude in chat about it and the details can be added here permanently.
+            </p>
           )}
         </div>
       </div>
@@ -566,7 +674,10 @@ export default function TastingLog() {
                     <h3>{e.name}</h3>
                     {e.origin && <div className="origin"><MapPin size={12} /> {e.origin}</div>}
                   </div>
-                  {e.wishlist ? <WishStamp /> : <Stamp rating={e.rating} />}
+                  <div className="cardBadges">
+                    {e.photo && <img src={e.photo} alt="" className="cardThumb" />}
+                    {e.wishlist ? <WishStamp /> : <Stamp rating={e.rating} />}
+                  </div>
                 </div>
                 {(e.abv || e.price) && (
                   <div className="metaRow">
@@ -671,6 +782,15 @@ const CSS = `
 .toggleOn { border-color: var(--amber) !important; color: var(--text) !important; }
 .wishRow { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 12.5px; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; }
 .wishRow input { accent-color: var(--amber); width: 15px; height: 15px; }
+.photoField { margin-bottom: 16px; }
+.photoUpload { display: flex; align-items: center; gap: 10px; padding: 14px; background: var(--surface-2); border: 1.5px dashed var(--border); border-radius: 10px; color: var(--text-muted); font-size: 12.5px; cursor: pointer; }
+.photoUpload:hover { border-color: var(--amber); color: var(--text); }
+.photoPreviewWrap { position: relative; width: 100%; }
+.photoPreview { width: 100%; max-height: 180px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); display: block; }
+.photoRemove { position: absolute; top: 8px; right: 8px; background: rgba(20,24,27,0.8); border: none; color: var(--text); width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.cardBadges { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.cardThumb { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); }
+.detailPhoto { width: 100%; max-height: 220px; object-fit: cover; border-radius: 12px; margin-top: 14px; border: 1px solid var(--border); }
 .field { display: block; margin-bottom: 14px; flex: 1; }
 .fieldRow { display: flex; gap: 12px; }
 .field span { display: block; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em; }
@@ -691,6 +811,8 @@ const CSS = `
 .infoRow span:first-child { color: var(--text-muted); font-family: 'JetBrains Mono', monospace; font-size: 11px; flex-shrink: 0; }
 .infoRow span:last-child { text-align: right; }
 .infoNote { font-size: 12.5px; color: var(--text-muted); line-height: 1.5; margin: 10px 0 0; }
+.wikiLink { display: inline-block; margin-top: 8px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--amber); text-decoration: none; }
+.wikiLink:hover { text-decoration: underline; }
 .exportArea { width: 100%; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 11px; resize: vertical; }
 .atlas { display: flex; flex-direction: column; gap: 10px; }
 .atlasRow { display: grid; grid-template-columns: 130px 1fr 70px; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
